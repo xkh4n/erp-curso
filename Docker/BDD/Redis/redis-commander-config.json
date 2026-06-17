@@ -1,0 +1,14 @@
+{
+  "redis": [
+    {
+      "host": "erpramisdev",
+      "port": 6379,
+      "password": "{{REDIS_PASS}}",
+      "name": "local"
+    }
+  ],
+  "http": {
+    "user": "{{HTTP_USER}}",
+    "password": "{{HTTP_PASS}}"
+  }
+}

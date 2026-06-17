@@ -1,0 +1,6 @@
+# Ignorar archivos no necesarios para el build
+*.md
+.git
+.gitignore
+*.log
+*.tmp

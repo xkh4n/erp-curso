@@ -1,0 +1,51 @@
+-- ==========================================================
+-- 1. CREACIÓN DE USUARIOS (Con Suffix)
+-- ==========================================================
+
+CREATE USER ${PG_REPLICATOR} WITH REPLICATION LOGIN PASSWORD :'PG_REPLICATOR_PASS';
+CREATE USER ${PG_ADMIN} WITH SUPERUSER CREATEDB CREATEROLE LOGIN PASSWORD :'PG_ADMIN_PASS';
+CREATE USER ${PG_APP_USER} WITH LOGIN PASSWORD :'PG_APP_USER_PASS';
+CREATE USER ${PG_LOGGER_USER} WITH LOGIN PASSWORD :'PG_LOGGER_USER_PASS';
+CREATE USER ${PG_EXPORTER_USER} WITH LOGIN PASSWORD :'PG_EXPORTER_USER_PASS';
+
+-- ==========================================================
+-- 2. PERMISOS A NIVEL DE SERVIDOR Y BASE DE DATOS
+-- ==========================================================
+
+GRANT pg_monitor TO ${PG_LOGGER_USER};
+GRANT pg_monitor TO ${PG_EXPORTER_USER};
+
+
+GRANT CONNECT ON DATABASE "${POSTGRES_DB}" TO ${PG_APP_USER};
+GRANT CONNECT ON DATABASE "${POSTGRES_DB}" TO ${PG_ADMIN};
+GRANT CONNECT ON DATABASE "${POSTGRES_DB}" TO ${PG_LOGGER_USER};
+GRANT CONNECT ON DATABASE "${POSTGRES_DB}" TO ${PG_EXPORTER_USER};
+
+GRANT ALL PRIVILEGES ON DATABASE "${POSTGRES_DB}" TO ${PG_APP_USER};
+GRANT ALL PRIVILEGES ON DATABASE "${POSTGRES_DB}" TO ${PG_ADMIN};
+
+-- ==========================================================
+-- 3. CONFIGURACIÓN DE REPLICACIÓN
+-- ==========================================================
+
+-- El slot también debe ser único por ambiente
+SELECT pg_create_physical_replication_slot('replica_slot${SUFFIX}')
+WHERE NOT EXISTS (
+    SELECT 1 FROM pg_replication_slots WHERE slot_name = 'replica_slot${SUFFIX}'
+);
+
+-- ==========================================================
+-- 4. PERMISOS DENTRO DE LA BASE DE DATOS (ESQUEMAS)
+-- ==========================================================
+
+-- Conexión a la BD (nombre completo ya definido)
+\c "${POSTGRES_DB}"
+
+GRANT ALL ON SCHEMA public TO ${PG_APP_USER};
+GRANT ALL ON SCHEMA public TO ${PG_ADMIN};
+GRANT ALL PRIVILEGES ON ALL TABLES IN SCHEMA public TO ${PG_APP_USER};
+GRANT ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public TO ${PG_APP_USER};
+ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL PRIVILEGES ON TABLES TO ${PG_APP_USER};
+ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL PRIVILEGES ON SEQUENCES TO ${PG_APP_USER};
+GRANT USAGE ON SCHEMA public TO ${PG_LOGGER_USER};
+GRANT USAGE ON SCHEMA public TO ${PG_EXPORTER_USER};

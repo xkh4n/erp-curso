@@ -1,0 +1,456 @@
+name: erpcursobdddev
+
+secrets:
+    pg_replication_password:
+        file: ./secrets/Development/pg_replication_password.txt
+    pg_admin_password:
+        file: ./secrets/Development/pg_admin_password.txt
+    pg_user_password:
+        file: ./secrets/Development/pg_user_password.txt
+    pg_logger_password:
+        file: ./secrets/Development/pg_logger_password.txt
+    pg_exporter_password:
+        file: ./secrets/Development/pg_exporter_password.txt
+    pg_password:
+        file: ./secrets/Development/pg_password.txt
+    db_gui_password:
+        file: ./secrets/Development/db_gui_password.txt
+    db_mongo_exporter:
+        file: ./secrets/Development/db_mongo_exporter.txt
+    db_mongo_logs:
+        file: ./secrets/Development/db_mongo_logs.txt
+    db_mongo_password:
+        file: ./secrets/Development/db_mongo_password.txt
+    mongodb_keyfile:
+        file: ./secrets/Development/mongodb_keyfile.txt
+    redis_password:
+        file: ./secrets/Development/redis_password.txt
+    redis_http_password:
+        file: ./secrets/Development/redis_http_password.txt
+services:
+    # Servicios de base de datos
+    # *********************        Inicio Servicios de base de datos para PostgreSQL *********************
+    # Primario
+    pgvoyager01dev:
+        build:
+            context: ./Docker/BDD/PostgreSQL/Primary
+            dockerfile: Dockerfile
+        container_name: ${POSTGRES_HOST}01${SUFFIX}
+        hostname: ${POSTGRES_HOST}01${SUFFIX}
+        restart: unless-stopped
+        secrets:
+            - pg_replication_password
+            - pg_admin_password
+            - pg_user_password
+            - pg_logger_password
+            - pg_exporter_password
+            - pg_password
+        env_file:
+            - ./secrets/Development/.env
+        environment:
+            POSTGRES_USER: ${POSTGRES_USER}
+            POSTGRES_DB: ${POSTGRES_DATABASE}${SUFFIX}
+            IS_PRIMARY: "true"
+
+            # Usuarios (el suffix se agrega aquí)
+            PG_REPLICATOR: ${PG_REPLICATOR}${SUFFIX}
+            PG_ADMIN: ${PG_ADMIN}${SUFFIX}
+            PG_APP_USER: ${PG_APP_USER}${SUFFIX}
+            PG_LOGGER_USER: ${PG_LOGGER_USER}${SUFFIX}
+            PG_EXPORTER_USER: ${PG_EXPORTER_USER}${SUFFIX}
+
+            # Rutas de secrets
+            POSTGRES_PASSWORD_FILE: /run/secrets/pg_password
+            PG_REPLICATOR_PASS_FILE: /run/secrets/pg_replication_password
+            PG_ADMIN_PASS_FILE: /run/secrets/pg_admin_password
+            PG_APP_USER_PASS_FILE: /run/secrets/pg_user_password
+            PG_LOGGER_USER_PASS_FILE: /run/secrets/pg_logger_password
+            PG_EXPORTER_USER_PASS_FILE: /run/secrets/pg_exporter_password
+        volumes:
+            - postgres_data_dev:/var/lib/postgresql/data
+        networks:
+            - pg_network_dev
+        healthcheck:
+            test:
+              [
+                  "CMD-SHELL",
+                  "pg_isready -U postgres -d postgres -q 2>/dev/null",
+              ]
+            interval: 5s
+            timeout: 5s
+            retries: 5
+
+    # Réplica
+    pgvoyager02dev:
+        build:
+            context: ./Docker/BDD/PostgreSQL/Replica
+            dockerfile: Dockerfile
+        container_name: ${POSTGRES_HOST}02${SUFFIX}
+        hostname: ${POSTGRES_HOST}02${SUFFIX}
+        restart: unless-stopped
+        secrets:
+            - pg_replication_password
+            - pg_password
+        env_file:
+            - ./secrets/Development/.env
+        environment:
+            POSTGRES_USER: ${POSTGRES_USER}
+            POSTGRES_PASSWORD_FILE: /run/secrets/pg_password
+            POSTGRES_DB: ${POSTGRES_DATABASE}${SUFFIX}
+
+            # Usuario replicador completo
+            PG_REPLICATOR: ${PG_REPLICATOR}${SUFFIX}
+            PG_REPLICATOR_PASS_FILE: /run/secrets/pg_replication_password
+
+            # Host del primario
+            PRIMARY_HOST: ${POSTGRES_HOST}01${SUFFIX}
+            PRIMARY_PORT: "5432"
+        depends_on:
+            pgvoyager01dev:
+                condition: service_healthy
+        volumes:
+            - postgres_replica_dev:/var/lib/postgresql/data
+        networks:
+            - pg_network_dev
+        healthcheck:
+            test:
+              [
+                  "CMD-SHELL",
+                  "pg_isready -U postgres -d postgres -h localhost -q",
+              ]
+            interval: 10s
+            timeout: 5s
+            retries: 5
+            start_period: 120s
+
+    # Exporter
+    pgexporter01dev:
+        image: prometheuscommunity/postgres-exporter:latest
+        container_name: ${PGEXPORTER_HOST}01${SUFFIX}
+        hostname: ${PGEXPORTER_HOST}01${SUFFIX}
+        restart: unless-stopped
+        secrets:
+            - pg_exporter_password
+        environment:
+            DATA_SOURCE_URI: "${POSTGRES_HOST}01${SUFFIX}:5432/${POSTGRES_DATABASE}${SUFFIX}?sslmode=disable"
+            DATA_SOURCE_USER: "${PG_EXPORTER_USER}${SUFFIX}"
+            DATA_SOURCE_PASS_FILE: /run/secrets/pg_exporter_password
+        command:
+            - --config.file=/etc/postgres_exporter/postgres_exporter.yml
+        volumes:
+            - ./Docker/BDD/PostgreSQL/Exporter/postgres_exporter.yml:/etc/postgres_exporter/postgres_exporter.yml:ro
+        networks:
+            - pg_network_dev
+            - monitoring-dev
+        depends_on:
+            pgvoyager01dev:
+                condition: service_healthy
+        healthcheck:
+            test:
+              [
+                  "CMD-SHELL",
+                  "wget -qO- http://localhost:9187/metrics | grep -q 'pg_up 1' || exit 1",
+              ]
+            interval: 30s
+            timeout: 10s
+            retries: 3
+            start_period: 20s
+    # **************************    FIN Servicios de base de datos para PostgreSQL **************************
+
+    # **************************    Inicio Servicios de base de datos para MongoDB **************************
+    # Primario
+    mgovoyager01dev:
+        build:
+            context: ./Docker/BDD/MongoDB
+            dockerfile: Dockerfile
+        container_name: ${MONGO_HOST}01${SUFFIX}
+        hostname: ${MONGO_HOST}01${SUFFIX}
+        restart: unless-stopped
+        command: --replSet rs0 --bind_ip localhost,${MONGO_HOST}01${SUFFIX} --keyFile /etc/mongodb/mongodb-keyfile
+        # Environment variables
+        environment:
+            - MONGO_INITDB_ROOT_USERNAME=${MONGO_USER}${SUFFIX}
+            - MONGO_INITDB_ROOT_PASSWORD_FILE=/run/secrets/db_mongo_password
+            - MONGO_DB_NAME=${MONGO_DB_NAME}${SUFFIX}
+            - MONGO_DB_LOGS=${MONGO_DB_LOGS}${SUFFIX}
+            - DB_USER=${MONGO_USER_LOGS}${SUFFIX}
+            - DB_PASSWORD_FILE=/run/secrets/db_mongo_logs
+            - DB_EXPORTER_USER=${MONGO_EXPORTER_USER}${SUFFIX}
+            - DB_EXPORTER_PASSWORD_FILE=/run/secrets/db_mongo_exporter
+            - MONGO_REPLICA_SET_NAME=rs0
+            - MONGO_REPLICA_HOST_1=${MONGO_HOST}01${SUFFIX}
+            - MONGO_REPLICA_HOST_2=${MONGO_HOST}02${SUFFIX}
+            - IS_PRIMARY_NODE=true
+        # secretos
+        secrets:
+            - db_mongo_password
+            - db_gui_password
+            - db_mongo_logs
+            - mongodb_keyfile
+            - db_mongo_exporter
+        # Networks
+        networks:
+            - app-net-dev
+            - db-net-dev
+        # healthcheck para verificar que MongoDB está listo
+        healthcheck:
+            test: |
+                mongosh --username $${MONGO_INITDB_ROOT_USERNAME} \
+                --password $$(cat /run/secrets/db_mongo_password) \
+                --authenticationDatabase admin --quiet \
+                --eval "db.adminCommand('ping').ok" || exit 1
+            interval: 10s
+            timeout: 5s
+            retries: 5
+            start_period: 120s
+        # deployment resources
+        deploy:
+            resources:
+                limits:
+                    cpus: "0.50"
+                    memory: 1G
+        # volumes para persistencia de datos
+        volumes:
+            - mongo-data-dev:/data/db
+
+    # Réplica
+    mgovoyager02dev:
+        build:
+            context: ./Docker/BDD/MongoDB
+            dockerfile: Dockerfile
+        container_name: ${MONGO_HOST}02${SUFFIX}
+        hostname: ${MONGO_HOST}02${SUFFIX}
+        restart: unless-stopped
+        command: --replSet rs0 --bind_ip localhost,${MONGO_HOST}02${SUFFIX} --keyFile /etc/mongodb/mongodb-keyfile
+        depends_on:
+            mgovoyager01dev:
+                condition: service_healthy
+        environment:
+            - MONGO_INITDB_ROOT_USERNAME=${MONGO_USER}${SUFFIX}
+            - MONGO_INITDB_ROOT_PASSWORD_FILE=/run/secrets/db_mongo_password
+            - MONGO_DB_NAME=${MONGO_DB_NAME}${SUFFIX}
+            - MONGO_DB_LOGS=${MONGO_DB_LOGS}${SUFFIX}
+            - DB_USER=${MONGO_USER_LOGS}${SUFFIX}
+            - DB_PASSWORD_FILE=/run/secrets/db_mongo_logs
+            - MONGO_REPLICA_SET_NAME=rs0
+            - IS_PRIMARY_NODE=false
+        secrets:
+            - db_mongo_password
+            - db_gui_password
+            - db_mongo_logs
+            - mongodb_keyfile
+        networks:
+            - app-net-dev
+            - db-net-dev
+        healthcheck:
+            test: |
+                mongosh --username $${MONGO_INITDB_ROOT_USERNAME} \
+                --password $$(cat /run/secrets/db_mongo_password) \
+                --authenticationDatabase admin --quiet \
+                --eval "db.adminCommand('ping').ok" || exit 1
+            interval: 10s
+            timeout: 5s
+            retries: 5
+            start_period: 60s
+        deploy:
+            resources:
+                limits:
+                    cpus: "0.50"
+                    memory: 1G
+        volumes:
+            - mongo-data-replica-dev:/data/db
+
+    # Exporter
+    mgoexporterdev:
+        build:
+            context: ./Docker/BDD/MongoDB/Exporter
+            dockerfile: Dockerfile
+        container_name: mongoexporter${SUFFIX}
+        hostname: mongoexporter${SUFFIX}
+        restart: unless-stopped
+        security_opt:
+            - no-new-privileges:true
+        deploy:
+            resources:
+                limits:
+                    cpus: "0.3"
+                    memory: 256M
+                reservations:
+                    cpus: "0.1"
+                    memory: 128M
+        depends_on:
+            mgovoyager01dev:
+                condition: service_healthy
+        environment:
+            - MONGODB_USER=${MONGO_EXPORTER_USER}${SUFFIX}
+            - MONGODB_HOST=${MONGO_HOST}01${SUFFIX}
+        command:
+            - "--discovering-mode"
+            - "--compatible-mode"
+            - "--collect-all"
+        secrets:
+            - db_mongo_exporter
+        expose:
+            - "9216"
+        networks:
+            db-net-dev:
+            monitoring-dev:
+                aliases:
+                    - mongoexporter
+        healthcheck:
+            test:
+              [
+                  "CMD-SHELL",
+                  "wget -qO- http://localhost:9216/metrics | grep -q mongodb_up || exit 1",
+              ]
+            interval: 30s
+            timeout: 10s
+            retries: 3
+            start_period: 30s
+# **************************    FIN Servicios de base de datos para MongoDB **************************
+
+    # **************************    Inicio Servicios de base de datos para Redis **************************
+    erpramisdev:
+        image: redis:8.2-alpine
+        container_name: ${REDIS_HOST}${SUFFIX}
+        hostname: ${REDIS_HOST}${SUFFIX}
+        restart: unless-stopped
+        secrets:
+            - redis_password
+        networks:
+            - rd-det-dev
+            - app-net-dev
+
+        command: sh -c 'redis-server --requirepass "$$(cat /run/secrets/redis_password)" --maxmemory 256M --maxmemory-policy allkeys-lru'
+
+        healthcheck:
+            test: ["CMD", "sh", "-c", "redis-cli -a $$(cat /run/secrets/redis_password) --no-auth-warning ping"]
+            interval: 10s
+            timeout: 5s
+            retries: 3
+            start_period: 10s
+
+    redisguidev:
+        image: rediscommander/redis-commander:latest
+        container_name: ${REDIS_GUI_HOST}${SUFFIX}
+        hostname: ${REDIS_GUI_HOST}${SUFFIX}
+        restart: unless-stopped
+        depends_on:
+            erpramisdev:
+                condition: service_healthy
+        secrets:
+            - redis_password
+            - redis_http_password
+        environment:
+            # Usuario HTTP
+            - HTTP_USER=${ENV_HTTP_USER}${SUFFIX}
+            # Ruta al archivo con la contraseña HTTP
+            - HTTP_PASSWORD_FILE=/run/secrets/redis_http_password
+
+            # --- CONFIGURACIÓN CORREGIDA PARA REDIS ---
+            # Define el host, puerto y base de datos de Redis
+            - REDIS_HOST=erpramisdev
+            - REDIS_PORT=6379
+            - REDIS_DB=0
+            # Ruta al archivo con la contraseña de Redis
+            - REDIS_PASSWORD_FILE=/run/secrets/redis_password
+            # -----------------------------------------
+        networks:
+            - rd-det-dev
+        expose:
+            - "8081"
+        healthcheck:
+            test: ["CMD", "wget", "-q", "--spider", "http://localhost:8081"]
+            interval: 30s
+            timeout: 10s
+            retries: 3
+            start_period: 20s
+
+    # **************************    FIN Servicios de base de datos para Redis **************************
+
+# **************************    Inicio Proxy NGINX para Bases de Datos **************************
+    nginxbdddev:
+        build:
+            context: ./nginx/databases
+            dockerfile: Dockerfile
+            args:
+                ENV: dev
+        container_name: ${NGINX_HOST}${SUFFIX}
+        hostname: ${NGINX_HOST}${SUFFIX}
+        restart: unless-stopped
+        ports:
+            - "${DB_PROXY_PG_PORT}:5432"    # PostgreSQL via proxy
+            - "${DB_PROXY_MONGO_PORT}:27017" # MongoDB via proxy
+            - "${DB_PROXY_REDIS_PORT}:6379" # Redis via proxy
+            - "${DB_PROXY_REDIS_GUI_PORT}:8081" # RedisGUI via proxy
+        volumes:
+            - nginx-db-logs-dev:/var/log/nginx
+        networks:
+            - pg_network_dev
+            - db-net-dev
+            - rd-det-dev
+        depends_on:
+            pgvoyager01dev:
+                condition: service_healthy
+            pgvoyager02dev:
+                condition: service_healthy
+            mgovoyager01dev:
+                condition: service_healthy
+            mgovoyager02dev:
+                condition: service_healthy
+            erpramisdev:
+                condition: service_healthy
+        security_opt:
+            - no-new-privileges:true
+        deploy:
+            resources:
+                limits:
+                    cpus: "0.5"
+                    memory: 256M
+                reservations:
+                    cpus: "0.1"
+                    memory: 128M
+        healthcheck:
+            test: ["CMD-SHELL", "nginx -t || exit 1"]
+            interval: 30s
+            timeout: 10s
+            retries: 3
+            start_period: 10s
+# **************************    FIN Proxy NGINX para Bases de Datos **************************
+
+# **************************    Inicio de volúmenes **************************
+volumes:
+    postgres_data_dev:
+    postgres_replica_dev:
+
+    # Mongo Data
+    mongo-data-dev:
+        driver: local
+        name: ${PROJECT_NAME}_mongo-data-${SUFFIX}
+    # Mongo Data Replica
+    mongo-data-replica-dev:
+        driver: local
+        name: ${PROJECT_NAME}_mongo-data-replica-${SUFFIX}
+
+    # Nginx Database Proxy Logs
+    nginx-db-logs-dev:
+        driver: local
+        name: ${PROJECT_NAME}_nginx-db-logs-${SUFFIX}
+    # **************************    FIN de volúmenes **************************
+
+    # **************************    Inicio de redes para PostgreSQL **************************
+networks:
+    pg_network_dev:
+        driver: bridge
+    app-net-dev:
+        name: app-net-dev
+        driver: bridge
+    rd-det-dev:
+        name: rd-det-dev
+        driver: bridge
+    db-net-dev:
+        name: db-net-dev
+        driver: bridge
+    # Red de monitoreo
+    monitoring-dev:
+        external: true
